@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Experiment 10 – BERT vs DistilGPT-2 vs Flan-T5</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; background: #f3f5f9; color: #1c2434; margin: 0; padding: 24px; }
+  main { max-width: 960px; margin: auto; }
+  h1 { margin: 0 0 4px; font-size: 26px; }
+  .sub { color: #5b6478; margin-top: 0; }
+  .card { background: #fff; border: 1px solid #dde2ec; border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input, textarea { width: 100%; padding: 10px; font: inherit; border: 1px solid #c3cbda; border-radius: 6px; margin-bottom: 14px; }
+  button, .link { background: #2457d6; color: #fff; border: 0; border-radius: 6px; padding: 10px 18px; font: inherit; cursor: pointer; text-decoration: none; margin-right: 8px; }
+  button.alt { background: #475169; }
+  button:disabled { opacity: .55; cursor: wait; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .grid .card { border-top: 4px solid #2457d6; }
+  .grid h2 { font-size: 17px; margin: 0 0 8px; }
+  .answer { white-space: pre-wrap; min-height: 48px; overflow-wrap: anywhere; }
+  .time { font-weight: 600; color: #17794a; }
+  .in { color: #5b6478; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; border-top: 1px solid #eee; padding-top: 8px; margin-top: 8px; }
+  .error { display: none; background: #fdecec; border: 1px solid #efb4b4; color: #9b1c1c; border-radius: 8px; padding: 12px; margin-bottom: 16px; }
+  .spinner { display: inline-block; width: 16px; height: 16px; border: 3px solid #cdd6ea; border-top-color: #2457d6; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: middle; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #dde2ec; padding: 8px; text-align: left; }
+  .ok { background: #e5f6ec; }
+  .no { background: #fdecec; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Experiment 10 – BERT vs DistilGPT-2 vs Flan-T5</h1>
+  <p class="sub">Encoder vs Decoder vs Encoder–Decoder on data structures and algorithms questions</p>
+
+  <form class="card" id="form">
+    <label for="bert_text">For BERT (encoder): a sentence with [MASK]</label>
+    <input id="bert_text" maxlength="500" placeholder="A stack follows [MASK] order." value="A stack follows [MASK] order.">
+    <label for="text">For DistilGPT-2 and Flan-T5: a question or a sentence start</label>
+    <input id="text" maxlength="500" placeholder="Which data structure uses LIFO order?" value="Which data structure uses LIFO order?">
+    <label for="context">Context (optional facts given to all models)</label>
+    <textarea id="context" rows="2" maxlength="1000" placeholder="e.g. A stack follows LIFO order. A queue follows FIFO order."></textarea>
+    <button type="submit" id="ask">Ask the Models</button>
+    <button type="button" class="alt" id="goldenBtn">Run Golden Test</button>
+    <a href="/golden" target="_blank">Open /golden (JSON)</a>
+  </form>
+
+  <div class="error" id="error" role="alert"></div>
+
+  <div class="grid">
+    <section class="card"><h2>BERT (Encoder)</h2><div class="answer" id="bert">–</div><div class="time" id="bert_ms"></div><div class="in" id="in_bert"></div></section>
+    <section class="card"><h2>DistilGPT-2 (Decoder)</h2><div class="answer" id="gpt2">–</div><div class="time" id="gpt2_ms"></div><div class="in" id="in_gpt2"></div></section>
+    <section class="card"><h2>Flan-T5 (Encoder–Decoder)</h2><div class="answer" id="flan">–</div><div class="time" id="flan_ms"></div><div class="in" id="in_flan"></div></section>
+  </div>
+
+  <section class="card" id="golden" hidden></section>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const MODELS = ["bert", "gpt2", "flan"];
+  const SPINNER = '<span class="spinner"></span>Running…';
+
+  function showError(message) {
+    $("error").textContent = message;
+    $("error").style.display = message ? "block" : "none";
+  }
+
+  async function request(url, options) {
+    let response;
+    try {
+      response = await fetch(url, options);
+    } catch {
+      throw new Error("Cannot reach the server. Is run.bat still running? Open http://127.0.0.1:8000");
+    }
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data) {
+      const d = data && data.detail;
+      const text = Array.isArray(d) ? d.map(e => e.loc.at(-1) + ": " + e.msg).join("; ") : d;
+      throw new Error(text || "Server error " + response.status + ". Check the terminal window.");
+    }
+    return data;
+  }
+
+  $("form").addEventListener("submit", async event => {
+    event.preventDefault();
+    showError("");
+    $("ask").disabled = true;
+    for (const m of MODELS) {
+      $(m).innerHTML = SPINNER;
+      $(m + "_ms").textContent = "";
+      $("in_" + m).textContent = "";
+    }
+    try {
+      const data = await request("/compare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bert_text: $("bert_text").value, text: $("text").value, context: $("context").value })
+      });
+      $("bert").textContent = data.bert.map(x => x.token + " (" + x.p + ")").join("\n");
+      $("gpt2").textContent = data.gpt2 || "(no text generated)";
+      $("flan").textContent = data.flan || "(no text generated)";
+      for (const m of MODELS) {
+        $(m + "_ms").textContent = "Time: " + data[m + "_ms"] + " ms";
+        $("in_" + m).textContent = "Input sent: " + data.inputs[m];
+      }
+    } catch (error) {
+      showError(error.message);
+      for (const m of MODELS) $(m).textContent = "–";
+    } finally {
+      $("ask").disabled = false;
+    }
+  });
+
+  function addRow(table, values, tag = "td") {
+    const row = table.insertRow();
+    return values.map(value => {
+      const cell = document.createElement(tag);
+      cell.textContent = value;
+      return row.appendChild(cell);
+    });
+  }
+
+  $("goldenBtn").addEventListener("click", async () => {
+    const box = $("golden");
+    showError("");
+    $("goldenBtn").disabled = true;
+    box.hidden = false;
+    box.innerHTML = SPINNER;
+    try {
+      const data = await request("/golden");
+      const table = document.createElement("table");
+      addRow(table, ["Question", "Expected", "BERT", "DistilGPT-2", "Flan-T5"], "th");
+      for (const r of data.rows) {
+        const cells = addRow(table, [r.question, r.expected, ...MODELS.map(m => r[m])]);
+        MODELS.forEach((m, i) => cells[i + 2].className = r.hits[m] ? "ok" : "no");
+      }
+      addRow(table, ["Score", "out of " + data.total, ...MODELS.map(m => data.score[m])], "th");
+      box.innerHTML = '<h2>Golden test results</h2><div class="scroll"></div>';
+      box.lastChild.appendChild(table);
+    } catch (error) {
+      box.hidden = true;
+      showError(error.message);
+    } finally {
+      $("goldenBtn").disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
